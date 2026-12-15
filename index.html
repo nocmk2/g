@@ -6,14 +6,105 @@
 <meta name="referrer" content="no-referrer">
 <title>Hash Runner</title>
 <style>
-html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#f5f2e6;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",system-ui,sans-serif;color:#20304a}
-iframe{position:fixed;inset:0;width:100%;height:100%;border:0;display:block;background:#f5f2e6}
-.msg{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center;font-size:14px;line-height:1.6;color:#435570}
+html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;overscroll-behavior:none;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;background:#f5f2e6;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",system-ui,sans-serif;color:#20304a;position:fixed;inset:0}
+iframe{position:fixed;inset:0;width:100%;height:100%;border:0;display:block;background:#f5f2e6;touch-action:none}
+.msg{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center;font-size:14px;line-height:1.6;color:#435570;word-break:break-word}
 </style>
 </head>
 <body>
 <div class="msg" id="m">Loading…</div>
 <script>
+document.addEventListener('touchmove',function(e){e.preventDefault();},{passive:false});
+
+const B41='0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ$-.+:';
+const B41M=new Int8Array(128).fill(-1);
+for(let i=0;i<B41.length;i++)B41M[B41.charCodeAt(i)]=i;
+
+function decB41(s){
+  const c=s.trim();
+  if(!c||c.length%3===1)throw new Error('BAD_B41_LEN');
+  const g=Math.floor(c.length/3),tail=c.length%3===2;
+  const out=new Uint8Array(g*2+(tail?1:0));
+  let o=0;
+  const vAt=p=>{const k=c.charCodeAt(p);if(k>=128||B41M[k]<0)throw new Error('BAD_B41_CHAR');return B41M[k];};
+  for(let i=0;i<g*3;i+=3){const v=vAt(i)+vAt(i+1)*41+vAt(i+2)*1681;if(v>65535)throw new Error('BAD_B41_RANGE');out[o++]=(v>>8)&255;out[o++]=v&255;}
+  if(tail){const i=g*3,v=vAt(i)+vAt(i+1)*41;if(v>255)throw new Error('BAD_B41_TAIL');out[o++]=v;}
+  return out;
+}
+
+function decB64(s){
+  let b=s.trim().replace(/-/g,'+').replace(/_/g,'/');
+  while(b.length%4)b+='=';
+  const bin=atob(b),out=new Uint8Array(bin.length);
+  for(let i=0;i<bin.length;i++)out[i]=bin.charCodeAt(i);
+  return out;
+}
+
+// Pure-JS RFC 1951 raw inflate fallback (works on all iOS Safari / WeChat WebViews)
+function inflateRawJS(src){
+  const LB=[3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258];
+  const LE=[0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0];
+  const DB=[1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577];
+  const DE=[0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13];
+  const CO=[16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15];
+  let bp=0,bb=0,bl=0;
+  const rb=n=>{while(bl<n){if(bp>=src.length)throw new Error('EOF');bb|=src[bp++]<<bl;bl+=8;}const v=bb&((1<<n)-1);bb>>>=n;bl-=n;return v;};
+  const bt=lens=>{
+    let mx=0;for(let i=0;i<lens.length;i++)if(lens[i]>mx)mx=lens[i];
+    const bc=new Uint16Array(mx+1);for(let i=0;i<lens.length;i++)if(lens[i]>0)bc[lens[i]]++;
+    const nc=new Uint16Array(mx+1);let cd=0;for(let b=1;b<=mx;b++){cd=(cd+bc[b-1])<<1;nc[b]=cd;}
+    const tb=new Map();for(let s=0;s<lens.length;s++){const l=lens[s];if(l>0)tb.set((l<<16)|nc[l]++,s);}
+    return{tb,mx};
+  };
+  const ds=t=>{let c=0;for(let l=1;l<=t.mx;l++){c=(c<<1)|rb(1);const s=t.tb.get((l<<16)|c);if(s!==undefined)return s;}throw new Error('BAD_CODE');};
+  const fl=new Uint8Array(288);fl.fill(8,0,144);fl.fill(9,144,256);fl.fill(7,256,280);fl.fill(8,280,288);
+  const fLT=bt(fl),fDT=bt(new Uint8Array(32).fill(5));
+  let out=new Uint8Array(Math.max(256,src.length*4)),ol=0;
+  const ens=ex=>{if(ol+ex<=out.length)return;let ns=out.length*2;while(ns<ol+ex)ns*=2;const nx=new Uint8Array(ns);nx.set(out.subarray(0,ol));out=nx;};
+  let bf=0;
+  while(!bf){
+    bf=rb(1);const ty=rb(2);
+    if(ty===0){bb=0;bl=0;const ln=src[bp]|(src[bp+1]<<8);bp+=4;ens(ln);out.set(src.subarray(bp,bp+ln),ol);bp+=ln;ol+=ln;}
+    else if(ty===1||ty===2){
+      let lt=fLT,dt=fDT;
+      if(ty===2){
+        const hl=rb(5)+257,hd=rb(5)+1,hc=rb(4)+4,cl=new Uint8Array(19);
+        for(let i=0;i<hc;i++)cl[CO[i]]=rb(3);
+        const ct=bt(cl),al=new Uint8Array(hl+hd);let idx=0;
+        while(idx<al.length){
+          const s=ds(ct);
+          if(s<16)al[idx++]=s;
+          else if(s===16){const r=rb(2)+3,pv=al[idx-1];for(let k=0;k<r&&idx<al.length;k++)al[idx++]=pv;}
+          else if(s===17)idx=Math.min(al.length,idx+rb(3)+3);
+          else idx=Math.min(al.length,idx+rb(7)+11);
+        }
+        lt=bt(al.subarray(0,hl));dt=bt(al.subarray(hl));
+      }
+      for(;;){
+        const s=ds(lt);
+        if(s<256){ens(1);out[ol++]=s;}
+        else if(s===256)break;
+        else{
+          const li=s-257,ln=LB[li]+(LE[li]?rb(LE[li]):0);
+          const di=ds(dt),dist=DB[di]+(DE[di]?rb(DE[di]):0);
+          ens(ln);for(let i=0;i<ln;i++){out[ol]=out[ol-dist];ol++;}
+        }
+      }
+    }else throw new Error('BAD_BLOCK');
+  }
+  return out.subarray(0,ol);
+}
+
+async function inflateRaw(bytes){
+  try{
+    if(typeof DecompressionStream==='function'){
+      const st=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+      return new TextDecoder().decode(new Uint8Array(await new Response(st).arrayBuffer()));
+    }
+  }catch(_){}
+  return new TextDecoder().decode(inflateRawJS(bytes));
+}
+
 async function run(){
   const old=document.querySelector('iframe');
   if(old)old.remove();
@@ -22,16 +113,17 @@ async function run(){
   const h=(location.hash||'').slice(1).trim();
   if(!h){m.textContent='Stateless client-side hash runner. Open with a # payload.';return;}
   try{
-    let mode='h',raw=h;
-    if(h.startsWith('j.')||h.startsWith('h.')){mode=h[0];raw=h.slice(2);}
-    const pad=raw.replace(/-/g,'+').replace(/_/g,'/')+'==='.slice((raw.length+3)%4);
-    const bin=atob(pad);
-    const bytes=new Uint8Array(bin.length);
-    for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);
-    const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-    const text=await new Response(stream).text();
+    let mode='h',enc='64',raw=h;
+    if(h.startsWith('J.')){mode='j';enc='41';raw=h.slice(2);}
+    else if(h.startsWith('H.')){mode='h';enc='41';raw=h.slice(2);}
+    else if(h.startsWith('j.')){mode='j';enc='64';raw=h.slice(2);}
+    else if(h.startsWith('h.')){mode='h';enc='64';raw=h.slice(2);}
+    // Strip any trailing query/fragment artifacts some scanners may append
+    raw=raw.split(/[&#\s]/)[0];
+    const bytes=enc==='41'?decB41(raw):decB64(raw);
+    const text=await inflateRaw(bytes);
     const doc=mode==='j'
-      ? `<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#f5f2e6;touch-action:none}canvas{position:fixed;inset:0;margin:auto;max-width:94vw;max-height:92vh;width:min(94vw,calc(92vh * 5 / 7));aspect-ratio:5/7;border:3px solid #235;border-radius:10px;display:block;touch-action:none;box-shadow:4px 5px 0 #235}</style><canvas id=c width=300 height=420></canvas><script>${text.replace(/<\/script/gi,'<\\/script')}<\/script>`
+      ? `<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;overscroll-behavior:none;background:#f5f2e6;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;position:fixed;inset:0}canvas{position:fixed;inset:0;margin:auto;max-width:94vw;max-height:92vh;width:min(94vw,calc(92vh * 5 / 7));aspect-ratio:5/7;border:3px solid #235;border-radius:10px;display:block;touch-action:none;box-shadow:4px 5px 0 #235}</style><canvas id=c width=300 height=420></canvas><script>document.addEventListener('touchmove',e=>e.preventDefault(),{passive:false});window.onerror=e=>{document.body.innerHTML='<pre style="padding:16px;white-space:pre-wrap;color:#b91c1c">'+e+'</pre>'};${text.replace(/<\/script/gi,'<\\/script')}<\/script>`
       : text;
     const f=document.createElement('iframe');
     f.setAttribute('sandbox','allow-scripts');
@@ -39,7 +131,7 @@ async function run(){
     m.remove();
     document.body.appendChild(f);
   }catch(e){
-    m.textContent='Invalid or unsupported payload.';
+    m.textContent='Decode failed ('+(e&&e.message?e.message:'unknown')+', hash='+h.length+' chars).';
   }
 }
 window.addEventListener('hashchange',run);
