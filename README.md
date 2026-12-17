@@ -1,3 +1,3 @@
 # g
 
-Minimal stateless client-side `#hash` runner hosted on GitHub Pages. No content is stored on the server; payloads live exclusively in the URL fragment and execute locally inside a sandboxed iframe.
+Decoupled static game rendering engine hosted on GitHub Pages. Level cartridges are encoded purely inside the URL `#c=` fragment (deflate-raw + Base64URL) and decoded client-side with zero backend.
